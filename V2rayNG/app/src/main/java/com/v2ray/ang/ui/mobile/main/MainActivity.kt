@@ -103,8 +103,9 @@ open class MainActivity : HelperBaseComponentActivity() {
     private var autoConnectJob: Job? = null
     private var refreshJob: Job? = null
 
-    private var subscriptionUrl by mutableStateOf("")
-    private var remainingTrafficText by mutableStateOf("—")
+    private var subscriptionUrl by mutableStateOf(DEFAULT_SUB_URL)
+    private var remainingTrafficText by mutableStateOf("Unlimited")
+    private var lastSyncMs: Long = 0L
     private var isFindingBest by mutableStateOf(false)
     private var isRefreshingSub by mutableStateOf(false)
     private var activeServerInfo by mutableStateOf("")
@@ -134,6 +135,7 @@ open class MainActivity : HelperBaseComponentActivity() {
         checkAndRequestPermission(PermissionType.POST_NOTIFICATIONS) {}
         handleRefreshIntent(intent)
         refreshCurrentServerLabel()
+        autoSyncOnLaunchIfNeeded()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -151,16 +153,23 @@ open class MainActivity : HelperBaseComponentActivity() {
 
     private fun loadSavedPrefs() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        subscriptionUrl = prefs.getString(KEY_SUB_URL, "").orEmpty()
-        remainingTrafficText = prefs.getString(KEY_REMAINING_TRAFFIC, "—").orEmpty()
+        val savedUrl = prefs.getString(KEY_SUB_URL, "").orEmpty().trim()
+        subscriptionUrl = savedUrl.ifEmpty { DEFAULT_SUB_URL }
+        remainingTrafficText = prefs.getString(
+            KEY_REMAINING_TRAFFIC,
+            if (isUsingDefaultCloud()) "Unlimited" else "—"
+        ).orEmpty()
+        lastSyncMs = prefs.getLong(KEY_LAST_SYNC_MS, 0L)
     }
 
-    private fun savePrefs(url: String, traffic: String, migrated: Boolean = true) {
+    private fun savePrefs(url: String, traffic: String, migrated: Boolean = true, syncedAt: Long = System.currentTimeMillis()) {
+        lastSyncMs = syncedAt
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .putString(KEY_SUB_URL, url)
             .putString(KEY_REMAINING_TRAFFIC, traffic)
             .putBoolean(KEY_VLESS_MIGRATED, migrated)
+            .putLong(KEY_LAST_SYNC_MS, syncedAt)
             .apply()
     }
 
@@ -169,9 +178,26 @@ open class MainActivity : HelperBaseComponentActivity() {
         return prefs.getBoolean(KEY_VLESS_MIGRATED, false)
     }
 
+    private fun isUsingDefaultCloud(): Boolean {
+        return subscriptionUrl.trim().equals(DEFAULT_SUB_URL, ignoreCase = true)
+    }
+
+    private fun autoSyncOnLaunchIfNeeded() {
+        lifecycleScope.launch {
+            if (mainViewModel.uiState.value.isRunning) return@launch
+            val existingCount = withContext(Dispatchers.IO) { MmkvManager.decodeAllServerList().size }
+            val isStale = (System.currentTimeMillis() - lastSyncMs) > AUTO_SYNC_INTERVAL_MS
+            if (existingCount == 0 || !isVlessMigrated() || isStale) {
+                importSubscriptionOrConfig(subscriptionUrl, silent = true)
+            }
+        }
+    }
+
     private fun extractDomain(url: String): String {
         val trimmed = url.trim()
-        if (trimmed.isEmpty()) return "No subscription"
+        if (trimmed.isEmpty() || trimmed.equals(DEFAULT_SUB_URL, ignoreCase = true)) {
+            return "V2M Cloud • Auto"
+        }
         if (!trimmed.startsWith("http://", ignoreCase = true) &&
             !trimmed.startsWith("https://", ignoreCase = true)
         ) {
@@ -213,7 +239,7 @@ open class MainActivity : HelperBaseComponentActivity() {
                 isConnected = uiState.isRunning,
                 isBusy = isFindingBest || uiState.isTesting || isRefreshingSub,
                 busyMessage = when {
-                    isRefreshingSub -> "Updating subscription..."
+                    isRefreshingSub -> "Updating verified servers..."
                     isFindingBest || uiState.isTesting -> "Finding fastest server..."
                     else -> ""
                 },
@@ -226,7 +252,7 @@ open class MainActivity : HelperBaseComponentActivity() {
                 onTelegramClick = { Utils.openUri(this, TELEGRAM_URL) },
                 onSocksClick = { copyToClipboard("127.0.0.1:10808") },
                 onSubscriptionClick = {
-                    subDialogInput = subscriptionUrl
+                    subDialogInput = if (isUsingDefaultCloud()) "" else subscriptionUrl
                     showSubDialog = true
                 }
             )
@@ -243,9 +269,8 @@ open class MainActivity : HelperBaseComponentActivity() {
                     onConfirm = {
                         val trimmed = subDialogInput.trim()
                         showSubDialog = false
-                        if (trimmed.isNotEmpty()) {
-                            importSubscriptionOrConfig(trimmed)
-                        }
+                        val targetUrl = trimmed.ifEmpty { DEFAULT_SUB_URL }
+                        importSubscriptionOrConfig(targetUrl, silent = false)
                     }
                 )
             }
@@ -283,24 +308,27 @@ open class MainActivity : HelperBaseComponentActivity() {
             try {
                 isFindingBest = true
 
+                if (refreshJob?.isActive == true) {
+                    refreshJob?.join()
+                }
+
                 var allGuids = withContext(Dispatchers.IO) { MmkvManager.decodeAllServerList() }
-                if ((allGuids.isEmpty() || !isVlessMigrated()) && subscriptionUrl.isNotBlank()) {
-                    fetchAndImportSuspend(subscriptionUrl)
+                val isStale = (System.currentTimeMillis() - lastSyncMs) > AUTO_SYNC_INTERVAL_MS
+                if ((allGuids.isEmpty() || !isVlessMigrated() || (isUsingDefaultCloud() && isStale)) && subscriptionUrl.isNotBlank()) {
+                    runCatching { fetchAndImportSuspend(subscriptionUrl) }
                     allGuids = withContext(Dispatchers.IO) { MmkvManager.decodeAllServerList() }
                 }
 
                 if (allGuids.isEmpty()) {
                     isFindingBest = false
-                    showToast("Add a subscription link first")
-                    subDialogInput = subscriptionUrl
-                    showSubDialog = true
+                    showToast("Unable to load servers. Check internet & tap Refresh.")
                     return@launch
                 }
 
                 mainViewModel.setupGroupTab(forceRefresh = true).join()
                 delay(200)
 
-                var bestPair = runPingAndPickBest(onlyTcp = false, maxWaitMs = 20_000L)
+                var bestPair = runPingAndPickBest(onlyTcp = false, maxWaitMs = 18_000L)
                 if (bestPair == null) {
                     bestPair = runPingAndPickBest(onlyTcp = true, maxWaitMs = 10_000L)
                 }
@@ -397,30 +425,28 @@ open class MainActivity : HelperBaseComponentActivity() {
 
     private fun handleRefreshClick() {
         if (isRefreshingSub || isFindingBest) return
-        if (subscriptionUrl.isBlank()) {
-            subDialogInput = ""
-            showSubDialog = true
-            return
-        }
-        importSubscriptionOrConfig(subscriptionUrl)
+        val target = subscriptionUrl.ifBlank { DEFAULT_SUB_URL }
+        importSubscriptionOrConfig(target, silent = false)
     }
 
-    private fun importSubscriptionOrConfig(input: String) {
+    private fun importSubscriptionOrConfig(input: String, silent: Boolean = false) {
         refreshJob?.cancel()
         refreshJob = lifecycleScope.launch {
             isRefreshingSub = true
             try {
                 val count = fetchAndImportSuspend(input)
                 if (count > 0) {
-                    showToast("Updated: $count servers")
+                    if (!silent) showToast("Updated: $count verified servers")
                     refreshCurrentServerLabel()
-                } else {
+                } else if (!silent) {
                     showToast("No servers found in link")
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showToast("Update failed: ${e.message ?: "network error"}")
+                if (!silent) {
+                    showToast("Update failed: ${e.message ?: "network error"}")
+                }
             } finally {
                 isRefreshingSub = false
             }
@@ -428,7 +454,7 @@ open class MainActivity : HelperBaseComponentActivity() {
     }
 
     private suspend fun fetchAndImportSuspend(input: String): Int {
-        val trimmed = input.trim()
+        val trimmed = input.trim().ifEmpty { DEFAULT_SUB_URL }
         val isHttp = trimmed.startsWith("http://", ignoreCase = true) ||
             trimmed.startsWith("https://", ignoreCase = true)
 
@@ -675,6 +701,9 @@ open class MainActivity : HelperBaseComponentActivity() {
         private const val KEY_SUB_URL = "sub_url"
         private const val KEY_REMAINING_TRAFFIC = "remaining_traffic"
         private const val KEY_VLESS_MIGRATED = "vless_flat_migrated_v1"
+        private const val KEY_LAST_SYNC_MS = "last_sync_ms"
+        private const val AUTO_SYNC_INTERVAL_MS = 30L * 60L * 1000L
+        private const val DEFAULT_SUB_URL = "https://v2m-sub.mahbob-pourghaffar.workers.dev/"
         private const val TELEGRAM_URL = "https://t.me/ProxyMT2027"
     }
 }
@@ -938,7 +967,7 @@ private fun SimpleVpnScreen(
         Spacer(modifier = Modifier.height(22.dp))
 
         BasicText(
-            text = "VPN Client v1.1",
+            text = "VPN Client v1.2",
             style = TextStyle(
                 color = Color(0xFF565E73),
                 fontSize = 13.sp
@@ -1017,7 +1046,7 @@ private fun SubscriptionLinkDialog(
             ) {
                 if (value.isEmpty()) {
                     BasicText(
-                        text = "https://...",
+                        text = "Default Cloud Auto (or paste custom link)",
                         style = TextStyle(
                             color = Color(0xFF565E73),
                             fontSize = 14.sp
