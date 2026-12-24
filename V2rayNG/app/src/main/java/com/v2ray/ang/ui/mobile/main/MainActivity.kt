@@ -36,6 +36,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,10 +50,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -74,6 +77,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -150,12 +155,18 @@ open class MainActivity : HelperBaseComponentActivity() {
         remainingTrafficText = prefs.getString(KEY_REMAINING_TRAFFIC, "—").orEmpty()
     }
 
-    private fun savePrefs(url: String, traffic: String) {
+    private fun savePrefs(url: String, traffic: String, migrated: Boolean = true) {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .putString(KEY_SUB_URL, url)
             .putString(KEY_REMAINING_TRAFFIC, traffic)
+            .putBoolean(KEY_VLESS_MIGRATED, migrated)
             .apply()
+    }
+
+    private fun isVlessMigrated(): Boolean {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_VLESS_MIGRATED, false)
     }
 
     private fun extractDomain(url: String): String {
@@ -197,45 +208,47 @@ open class MainActivity : HelperBaseComponentActivity() {
         onNavigate: (MainDestination) -> Unit
     ) {
         val uiState by mainViewModel.uiState.collectAsState()
-        SimpleVpnScreen(
-            isConnected = uiState.isRunning,
-            isBusy = isFindingBest || uiState.isTesting || isRefreshingSub,
-            busyMessage = when {
-                isRefreshingSub -> "Updating subscription..."
-                isFindingBest || uiState.isTesting -> "Finding fastest server..."
-                else -> ""
-            },
-            serverSubtitle = activeServerInfo,
-            domainLabel = extractDomain(subscriptionUrl),
-            remainingTraffic = remainingTrafficText,
-            onPowerClick = { handlePowerClick(uiState.isRunning) },
-            onNextServerClick = { switchToNextServer(uiState.isRunning) },
-            onRefreshClick = { handleRefreshClick() },
-            onTelegramClick = { Utils.openUri(this, TELEGRAM_URL) },
-            onSocksClick = { copyToClipboard("127.0.0.1:10808") },
-            onSubscriptionClick = {
-                subDialogInput = subscriptionUrl
-                showSubDialog = true
-            }
-        )
-
-        if (showSubDialog) {
-            SubscriptionLinkDialog(
-                value = subDialogInput,
-                onValueChange = { subDialogInput = it },
-                onPasteClick = {
-                    val clip = readClipboard()
-                    if (clip.isNotBlank()) subDialogInput = clip
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            SimpleVpnScreen(
+                isConnected = uiState.isRunning,
+                isBusy = isFindingBest || uiState.isTesting || isRefreshingSub,
+                busyMessage = when {
+                    isRefreshingSub -> "Updating subscription..."
+                    isFindingBest || uiState.isTesting -> "Finding fastest server..."
+                    else -> ""
                 },
-                onDismiss = { showSubDialog = false },
-                onConfirm = {
-                    val trimmed = subDialogInput.trim()
-                    showSubDialog = false
-                    if (trimmed.isNotEmpty()) {
-                        importSubscriptionOrConfig(trimmed)
-                    }
+                serverSubtitle = activeServerInfo,
+                domainLabel = extractDomain(subscriptionUrl),
+                remainingTraffic = remainingTrafficText,
+                onPowerClick = { handlePowerClick(uiState.isRunning) },
+                onNextServerClick = { switchToNextServer(uiState.isRunning) },
+                onRefreshClick = { handleRefreshClick() },
+                onTelegramClick = { Utils.openUri(this, TELEGRAM_URL) },
+                onSocksClick = { copyToClipboard("127.0.0.1:10808") },
+                onSubscriptionClick = {
+                    subDialogInput = subscriptionUrl
+                    showSubDialog = true
                 }
             )
+
+            if (showSubDialog) {
+                SubscriptionLinkDialog(
+                    value = subDialogInput,
+                    onValueChange = { subDialogInput = it },
+                    onPasteClick = {
+                        val clip = readClipboard()
+                        if (clip.isNotBlank()) subDialogInput = clip
+                    },
+                    onDismiss = { showSubDialog = false },
+                    onConfirm = {
+                        val trimmed = subDialogInput.trim()
+                        showSubDialog = false
+                        if (trimmed.isNotEmpty()) {
+                            importSubscriptionOrConfig(trimmed)
+                        }
+                    }
+                )
+            }
         }
     }
 
@@ -271,11 +284,9 @@ open class MainActivity : HelperBaseComponentActivity() {
                 isFindingBest = true
 
                 var allGuids = withContext(Dispatchers.IO) { MmkvManager.decodeAllServerList() }
-                if (allGuids.isEmpty()) {
-                    if (subscriptionUrl.isNotBlank()) {
-                        fetchAndImportSuspend(subscriptionUrl)
-                        allGuids = withContext(Dispatchers.IO) { MmkvManager.decodeAllServerList() }
-                    }
+                if ((allGuids.isEmpty() || !isVlessMigrated()) && subscriptionUrl.isNotBlank()) {
+                    fetchAndImportSuspend(subscriptionUrl)
+                    allGuids = withContext(Dispatchers.IO) { MmkvManager.decodeAllServerList() }
                 }
 
                 if (allGuids.isEmpty()) {
@@ -286,14 +297,10 @@ open class MainActivity : HelperBaseComponentActivity() {
                     return@launch
                 }
 
-                // Make sure ViewModel server list is loaded before testing
                 mainViewModel.setupGroupTab(forceRefresh = true).join()
                 delay(200)
 
-                // Step 1: Run Real Ping on all servers
                 var bestPair = runPingAndPickBest(onlyTcp = false, maxWaitMs = 20_000L)
-
-                // Step 2: If Real Ping returned no valid ping, fallback to TCP Ping
                 if (bestPair == null) {
                     bestPair = runPingAndPickBest(onlyTcp = true, maxWaitMs = 10_000L)
                 }
@@ -435,7 +442,7 @@ open class MainActivity : HelperBaseComponentActivity() {
                     instanceFollowRedirects = true
                     connectTimeout = 15_000
                     readTimeout = 15_000
-                    setRequestProperty("User-Agent", "v2rayNG/1.9.0")
+                    setRequestProperty("User-Agent", "v2rayNG/2.0.0")
                 }
                 try {
                     val code = connection.responseCode
@@ -459,14 +466,14 @@ open class MainActivity : HelperBaseComponentActivity() {
 
             MmkvManager.removeAllServer()
             val groupId = mainViewModel.uiState.value.selectedGroupId
-            var (count, _) = AngConfigManager.importBatchConfig(rawBody, groupId, false)
+            val preparedBody = prepareImportBody(rawBody)
+            var (count, _) = AngConfigManager.importBatchConfig(preparedBody, groupId, false)
 
             if (count <= 0) {
-                val decoded = runCatching {
-                    String(Base64.decode(rawBody.trim(), Base64.DEFAULT), Charsets.UTF_8)
-                }.getOrNull()
+                val decoded = decodeBase64Safe(preparedBody)
                 if (!decoded.isNullOrBlank()) {
-                    count = AngConfigManager.importBatchConfig(decoded, groupId, false).first
+                    val migratedDecoded = migrateVlessVnextIfJson(decoded)
+                    count = AngConfigManager.importBatchConfig(migratedDecoded, groupId, false).first
                 }
             }
 
@@ -479,13 +486,107 @@ open class MainActivity : HelperBaseComponentActivity() {
 
         subscriptionUrl = trimmed
         remainingTrafficText = result.second
-        savePrefs(subscriptionUrl, remainingTrafficText)
+        savePrefs(subscriptionUrl, remainingTrafficText, migrated = true)
         mainViewModel.setupGroupTab(forceRefresh = true).join()
         val firstGuid = withContext(Dispatchers.IO) { MmkvManager.decodeAllServerList().firstOrNull() }
         if (firstGuid != null) {
             mainViewModel.updateSelectedGuid(firstGuid)
         }
         return result.first
+    }
+
+    private fun prepareImportBody(rawBody: String): String {
+        val trimmed = rawBody.trim()
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            return migrateVlessVnextIfJson(trimmed)
+        }
+        val decoded = decodeBase64Safe(trimmed)?.trim()
+        if (!decoded.isNullOrEmpty() && (decoded.startsWith("{") || decoded.startsWith("["))) {
+            return migrateVlessVnextIfJson(decoded)
+        }
+        return trimmed
+    }
+
+    private fun decodeBase64Safe(input: String): String? {
+        val cleaned = input.replace("\\s".toRegex(), "")
+        if (cleaned.isEmpty()) return null
+        return runCatching {
+            String(Base64.decode(cleaned, Base64.DEFAULT), Charsets.UTF_8)
+        }.recoverCatching {
+            String(Base64.decode(cleaned, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    private fun migrateVlessVnextIfJson(text: String): String {
+        val trimmed = text.trim()
+        return try {
+            when {
+                trimmed.startsWith("{") -> {
+                    val obj = JSONObject(trimmed)
+                    migrateJsonObject(obj)
+                    obj.toString()
+                }
+                trimmed.startsWith("[") -> {
+                    val arr = JSONArray(trimmed)
+                    migrateJsonArray(arr)
+                    arr.toString()
+                }
+                else -> text
+            }
+        } catch (_: Exception) {
+            text
+        }
+    }
+
+    private fun migrateJsonArray(arr: JSONArray) {
+        for (i in 0 until arr.length()) {
+            when (val item = arr.opt(i)) {
+                is JSONObject -> migrateJsonObject(item)
+                is JSONArray -> migrateJsonArray(item)
+            }
+        }
+    }
+
+    private fun migrateJsonObject(obj: JSONObject) {
+        val protocol = obj.optString("protocol", "")
+        if (protocol.equals("vless", ignoreCase = true)) {
+            val settings = obj.optJSONObject("settings")
+            val vnext = settings?.optJSONArray("vnext")
+            if (settings != null && vnext != null && vnext.length() > 0) {
+                val firstServer = vnext.optJSONObject(0)
+                if (firstServer != null) {
+                    val serverKeys = firstServer.keys()
+                    while (serverKeys.hasNext()) {
+                        val key = serverKeys.next()
+                        if (key != "users") {
+                            settings.put(key, firstServer.get(key))
+                        }
+                    }
+                    val users = firstServer.optJSONArray("users")
+                    val firstUser = if (users != null && users.length() > 0) users.optJSONObject(0) else null
+                    if (firstUser != null) {
+                        val userKeys = firstUser.keys()
+                        while (userKeys.hasNext()) {
+                            val key = userKeys.next()
+                            settings.put(key, firstUser.get(key))
+                        }
+                    }
+                    if (!settings.has("encryption")) {
+                        settings.put("encryption", "none")
+                    }
+                    settings.remove("vnext")
+                }
+            }
+        }
+
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            when (val child = obj.opt(key)) {
+                is JSONObject -> migrateJsonObject(child)
+                is JSONArray -> migrateJsonArray(child)
+            }
+        }
     }
 
     private fun parseRemainingTraffic(header: String?): String {
@@ -573,6 +674,7 @@ open class MainActivity : HelperBaseComponentActivity() {
         private const val PREFS_NAME = "v2m_simple_prefs"
         private const val KEY_SUB_URL = "sub_url"
         private const val KEY_REMAINING_TRAFFIC = "remaining_traffic"
+        private const val KEY_VLESS_MIGRATED = "vless_flat_migrated_v1"
         private const val TELEGRAM_URL = "https://t.me/ProxyMT2027"
     }
 }
@@ -626,7 +728,6 @@ private fun SimpleVpnScreen(
             .padding(horizontal = 24.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Header Row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -654,7 +755,6 @@ private fun SimpleVpnScreen(
 
         Spacer(modifier = Modifier.height(52.dp))
 
-        // Large Circular Power Button
         Box(
             modifier = Modifier
                 .size(168.dp)
@@ -689,7 +789,6 @@ private fun SimpleVpnScreen(
 
         Spacer(modifier = Modifier.height(34.dp))
 
-        // Status Title
         BasicText(
             text = when {
                 isBusy -> "Connecting..."
@@ -706,7 +805,6 @@ private fun SimpleVpnScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Status Subtitle
         val subtitleText = when {
             isBusy && busyMessage.isNotBlank() -> busyMessage
             isConnected && serverSubtitle.isNotBlank() -> serverSubtitle
@@ -726,7 +824,6 @@ private fun SimpleVpnScreen(
 
         Spacer(modifier = Modifier.height(42.dp))
 
-        // Info Card (Remaining traffic + Telegram SOCKS5)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -796,7 +893,6 @@ private fun SimpleVpnScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // 3 Action Buttons Row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -829,7 +925,6 @@ private fun SimpleVpnScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Wide Subscription Link Button
         ActionPillButton(
             label = "Subscription link",
             bg = cardBg,
@@ -842,7 +937,6 @@ private fun SimpleVpnScreen(
 
         Spacer(modifier = Modifier.height(22.dp))
 
-        // Footer
         BasicText(
             text = "VPN Client v1.1",
             style = TextStyle(
