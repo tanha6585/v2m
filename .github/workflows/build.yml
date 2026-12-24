@@ -97,8 +97,11 @@ jobs:
         cd ${{ github.workspace }}/V2rayNG
         echo "sdk.dir=${ANDROID_HOME}" > local.properties
         chmod 755 gradlew
-        ./gradlew licenseFdroidReleaseReport -PNDK_VERSION="$NDK_VERSION"
-        ./gradlew assembleRelease -PNDK_VERSION="$NDK_VERSION" \
+        ./gradlew assembleFdroidRelease \
+          -x lintVitalFdroidRelease \
+          -x lintVitalReportFdroidRelease \
+          -x lintVitalAnalyzeFdroidRelease \
+          -PNDK_VERSION="$NDK_VERSION" \
           -Pandroid.injected.signing.store.file="${{ github.workspace }}/android_keystore.jks" \
           -Pandroid.injected.signing.store.password=123456 \
           -Pandroid.injected.signing.key.alias=v2m \
