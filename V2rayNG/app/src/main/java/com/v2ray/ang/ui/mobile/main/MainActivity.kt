@@ -1,86 +1,89 @@
 package com.v2ray.ang.ui.mobile.main
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.util.Base64
 import android.view.KeyEvent
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.lifecycleScope
 import com.v2ray.ang.AppConfig
-import com.v2ray.ang.R
 import com.v2ray.ang.core.LauncherManager
-import com.v2ray.ang.dto.entities.ProfileItem
-import com.v2ray.ang.enums.EConfigType
 import com.v2ray.ang.enums.PermissionType
-import com.v2ray.ang.extension.toast
+import com.v2ray.ang.handler.AngConfigManager
+import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.SettingsChangeManager
 import com.v2ray.ang.handler.SettingsManager
-import com.v2ray.ang.helper.QRCodeScanContract
-import com.v2ray.ang.ui.mobile.AboutActivity
-import com.v2ray.ang.ui.mobile.BackupActivity
-import com.v2ray.ang.ui.mobile.CheckUpdateActivity
-import com.v2ray.ang.ui.mobile.LogcatActivity
-import com.v2ray.ang.ui.mobile.PerAppProxyActivity
-import com.v2ray.ang.ui.mobile.RoutingSettingActivity
-import com.v2ray.ang.ui.mobile.SettingsActivity
-import com.v2ray.ang.ui.mobile.SubSettingActivity
-import com.v2ray.ang.ui.mobile.UserAssetActivity
 import com.v2ray.ang.ui.mobile.base.HelperBaseComponentActivity
 import com.v2ray.ang.ui.mobile.main.component.MainDestination
-import com.v2ray.ang.ui.mobile.main.component.MainScreen
-import com.v2ray.ang.ui.mobile.server.ProfileEditorResult
-import com.v2ray.ang.ui.mobile.server.ServerCustomConfigActivity
-import com.v2ray.ang.ui.mobile.server.ServerGroupActivity
-import com.v2ray.ang.ui.mobile.server.ServerHttpActivity
-import com.v2ray.ang.ui.mobile.server.ServerHysteria2Activity
-import com.v2ray.ang.ui.mobile.server.ServerMasqueActivity
-import com.v2ray.ang.ui.mobile.server.ServerProxyChainActivity
-import com.v2ray.ang.ui.mobile.server.ServerShadowsocksActivity
-import com.v2ray.ang.ui.mobile.server.ServerSocksActivity
-import com.v2ray.ang.ui.mobile.server.ServerTrojanActivity
-import com.v2ray.ang.ui.mobile.server.ServerVlessActivity
-import com.v2ray.ang.ui.mobile.server.ServerVmessActivity
-import com.v2ray.ang.ui.mobile.server.ServerWireguardActivity
-import com.v2ray.ang.util.Base64Util
-import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.Utils
 import com.v2ray.ang.vm.MainViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+import java.util.Locale
 
 open class MainActivity : HelperBaseComponentActivity() {
 
     protected val mainViewModel: MainViewModel by viewModels {
         MainViewModel.Factory(application)
     }
-
-    private val qrScanner = registerForActivityResult(QRCodeScanContract()) { text ->
-        if (text != null) mainViewModel.onAction(MainAction.ImportBatchConfig(text))
-    }
-
-    private val requestVpnPermission =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            if (it.resultCode == RESULT_OK) startV2Ray()
-        }
-
-    private val profileEditorLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            if (result.resultCode != RESULT_OK) return@registerForActivityResult
-            val data = result.data ?: return@registerForActivityResult
-            val action = data.getStringExtra(ProfileEditorResult.EXTRA_ACTION)
-                ?: return@registerForActivityResult
-            if (action != ProfileEditorResult.ACTION_SAVED &&
-                action != ProfileEditorResult.ACTION_DELETED
-            ) return@registerForActivityResult
-            val restartService = data.getBooleanExtra(
-                ProfileEditorResult.EXTRA_RESTART_SERVICE, false
-            )
-            val selectedProfileSaved = action == ProfileEditorResult.ACTION_SAVED &&
-                    data.getStringExtra(ProfileEditorResult.EXTRA_GUID) == mainViewModel.uiState.value.selectedGuid
-            mainViewModel.onAction(MainAction.RefreshGroups)
-            if (restartService || selectedProfileSaved) LauncherManager.restartService(this)
-        }
 
     protected val settingsActivityLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -91,12 +94,41 @@ open class MainActivity : HelperBaseComponentActivity() {
             if (restartService) LauncherManager.restartService(this)
         }
 
+    private var pendingAutoConnect = false
+    private var autoConnectJob: Job? = null
+    private var refreshJob: Job? = null
+
+    private var subscriptionUrl by mutableStateOf("")
+    private var remainingTrafficText by mutableStateOf("—")
+    private var isFindingBest by mutableStateOf(false)
+    private var isRefreshingSub by mutableStateOf(false)
+    private var activeServerInfo by mutableStateOf("")
+    private var showSubDialog by mutableStateOf(false)
+    private var subDialogInput by mutableStateOf("")
+
+    private val requestVpnPermission =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            if (it.resultCode == RESULT_OK) {
+                if (pendingAutoConnect) {
+                    pendingAutoConnect = false
+                    startAutoConnectBestServer()
+                } else {
+                    startV2Ray()
+                }
+            } else {
+                pendingAutoConnect = false
+                isFindingBest = false
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        loadSavedPrefs()
         mainViewModel.onAction(MainAction.Initialize)
 
         checkAndRequestPermission(PermissionType.POST_NOTIFICATIONS) {}
         handleRefreshIntent(intent)
+        refreshCurrentServerLabel()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -112,10 +144,50 @@ open class MainActivity : HelperBaseComponentActivity() {
         }
     }
 
+    private fun loadSavedPrefs() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        subscriptionUrl = prefs.getString(KEY_SUB_URL, "").orEmpty()
+        remainingTrafficText = prefs.getString(KEY_REMAINING_TRAFFIC, "—").orEmpty()
+    }
+
+    private fun savePrefs(url: String, traffic: String) {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_SUB_URL, url)
+            .putString(KEY_REMAINING_TRAFFIC, traffic)
+            .apply()
+    }
+
+    private fun extractDomain(url: String): String {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return "No subscription"
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return "Custom config"
+        }
+        return runCatching { URI(trimmed).host }.getOrNull().orEmpty().ifBlank { "Subscription" }
+    }
+
+    private fun refreshCurrentServerLabel() {
+        val guid = mainViewModel.uiState.value.selectedGuid ?: MmkvManager.decodeAllServerList().firstOrNull()
+        if (guid == null) {
+            activeServerInfo = ""
+            return
+        }
+        val name = MmkvManager.decodeServerConfig(guid)?.remarks.orEmpty()
+        val delayMs = MmkvManager.decodeServerAffiliationInfo(guid)?.testDelayMillis ?: 0L
+        activeServerInfo = when {
+            name.isNotBlank() && delayMs > 0L -> "$name (${delayMs} ms)"
+            name.isNotBlank() -> name
+            else -> ""
+        }
+    }
+
     @Composable
     override fun ScreenContent() {
         BackHandler { moveTaskToBack(false) }
-        MainContent(mainViewModel, ::handleMainAction, ::navigateTo)
+        MainContent(mainViewModel, { }, { })
     }
 
     @Composable
@@ -124,152 +196,369 @@ open class MainActivity : HelperBaseComponentActivity() {
         onAction: (MainAction) -> Unit,
         onNavigate: (MainDestination) -> Unit
     ) {
-        MainScreen(mainViewModel, onAction, onNavigate)
-    }
-
-    private fun handleMainAction(action: MainAction) {
-        when (action) {
-            MainAction.ToggleService -> handleFabAction()
-            MainAction.TestCurrentServer -> handleLayoutTestClick()
-            MainAction.ImportQRcode -> qrScanner.launch(Unit)
-            MainAction.ImportConfigLocal -> importConfigLocal()
-            is MainAction.ImportManually -> importManually(action.type)
-            MainAction.RestartService -> LauncherManager.restartServiceOrStart(this, ::requestServiceStart)
-            MainAction.LocateSelectedServer -> mainViewModel.triggerLocateSelectedServer()
-            MainAction.Exit -> {
-                LauncherManager.stopService(this)
-                finishAndRemoveTask()
+        val uiState by mainViewModel.uiState.collectAsState()
+        SimpleVpnScreen(
+            isConnected = uiState.isRunning,
+            isBusy = isFindingBest || uiState.isTesting || isRefreshingSub,
+            busyMessage = when {
+                isRefreshingSub -> "Updating subscription..."
+                isFindingBest || uiState.isTesting -> "Finding fastest server..."
+                else -> ""
+            },
+            serverSubtitle = activeServerInfo,
+            domainLabel = extractDomain(subscriptionUrl),
+            remainingTraffic = remainingTrafficText,
+            onPowerClick = { handlePowerClick(uiState.isRunning) },
+            onNextServerClick = { switchToNextServer(uiState.isRunning) },
+            onRefreshClick = { handleRefreshClick() },
+            onTelegramClick = { Utils.openUri(this, TELEGRAM_URL) },
+            onSocksClick = { copyToClipboard("127.0.0.1:10808") },
+            onSubscriptionClick = {
+                subDialogInput = subscriptionUrl
+                showSubDialog = true
             }
+        )
 
-            is MainAction.SelectServer -> setSelectServer(action.guid)
-            is MainAction.EditServer -> editServer(action.guid, action.profile)
-            else -> mainViewModel.onAction(action)
+        if (showSubDialog) {
+            SubscriptionLinkDialog(
+                value = subDialogInput,
+                onValueChange = { subDialogInput = it },
+                onPasteClick = {
+                    val clip = readClipboard()
+                    if (clip.isNotBlank()) subDialogInput = clip
+                },
+                onDismiss = { showSubDialog = false },
+                onConfirm = {
+                    val trimmed = subDialogInput.trim()
+                    showSubDialog = false
+                    if (trimmed.isNotEmpty()) {
+                        importSubscriptionOrConfig(trimmed)
+                    }
+                }
+            )
         }
     }
 
-    private fun navigateTo(destination: MainDestination) {
-        val intent = when (destination) {
-            MainDestination.Subscriptions -> Intent(this, SubSettingActivity::class.java)
-            MainDestination.PerAppProxy -> Intent(this, PerAppProxyActivity::class.java)
-            MainDestination.Routing -> Intent(this, RoutingSettingActivity::class.java)
-            MainDestination.UserAssets -> Intent(this, UserAssetActivity::class.java)
-            MainDestination.Settings -> Intent(this, SettingsActivity::class.java)
-            MainDestination.Logcat -> Intent(this, LogcatActivity::class.java)
-            MainDestination.CheckUpdate -> Intent(this, CheckUpdateActivity::class.java)
-            MainDestination.BackupRestore -> Intent(this, BackupActivity::class.java)
-            MainDestination.About -> Intent(this, AboutActivity::class.java)
-            MainDestination.Promotion -> {
-                Utils.openUri(
-                    this,
-                    "${Base64Util.decode(AppConfig.APP_PROMOTION_URL)}?t=${System.currentTimeMillis()}"
-                )
+    private fun handlePowerClick(isRunning: Boolean) {
+        if (isFindingBest) {
+            autoConnectJob?.cancel()
+            autoConnectJob = null
+            isFindingBest = false
+            mainViewModel.cancelAllPing()
+            return
+        }
+
+        if (isRunning) {
+            LauncherManager.stopService(this)
+            return
+        }
+
+        if (SettingsManager.isVpnMode()) {
+            val vpnIntent = VpnService.prepare(this)
+            if (vpnIntent != null) {
+                pendingAutoConnect = true
+                requestVpnPermission.launch(vpnIntent)
                 return
             }
         }
-        settingsActivityLauncher.launch(intent)
+        startAutoConnectBestServer()
     }
 
-    private fun handleFabAction() {
-        if (mainViewModel.uiState.value.isRunning) {
-            LauncherManager.stopService(this)
-        } else {
-            requestServiceStart()
+    private fun startAutoConnectBestServer() {
+        autoConnectJob?.cancel()
+        autoConnectJob = lifecycleScope.launch {
+            try {
+                isFindingBest = true
+
+                var allGuids = withContext(Dispatchers.IO) { MmkvManager.decodeAllServerList() }
+                if (allGuids.isEmpty()) {
+                    if (subscriptionUrl.isNotBlank()) {
+                        fetchAndImportSuspend(subscriptionUrl)
+                        allGuids = withContext(Dispatchers.IO) { MmkvManager.decodeAllServerList() }
+                    }
+                }
+
+                if (allGuids.isEmpty()) {
+                    isFindingBest = false
+                    showToast("Add a subscription link first")
+                    subDialogInput = subscriptionUrl
+                    showSubDialog = true
+                    return@launch
+                }
+
+                // Make sure ViewModel server list is loaded before testing
+                mainViewModel.setupGroupTab(forceRefresh = true).join()
+                delay(200)
+
+                // Step 1: Run Real Ping on all servers
+                var bestPair = runPingAndPickBest(onlyTcp = false, maxWaitMs = 20_000L)
+
+                // Step 2: If Real Ping returned no valid ping, fallback to TCP Ping
+                if (bestPair == null) {
+                    bestPair = runPingAndPickBest(onlyTcp = true, maxWaitMs = 10_000L)
+                }
+
+                val targetGuid = bestPair?.first ?: allGuids.first()
+                val targetDelay = bestPair?.second ?: -1L
+
+                mainViewModel.updateSelectedGuid(targetGuid)
+                val name = withContext(Dispatchers.IO) {
+                    MmkvManager.decodeServerConfig(targetGuid)?.remarks.orEmpty()
+                }
+                activeServerInfo = when {
+                    name.isNotBlank() && targetDelay > 0L -> "$name (${targetDelay} ms)"
+                    name.isNotBlank() -> name
+                    else -> ""
+                }
+
+                isFindingBest = false
+                startV2Ray()
+            } catch (e: CancellationException) {
+                isFindingBest = false
+                throw e
+            } catch (e: Exception) {
+                isFindingBest = false
+                showToast("Connection failed: ${e.message ?: "error"}")
+            }
         }
     }
 
-    private fun requestServiceStart() {
-        if (!SettingsManager.isVpnMode()) {
-            startV2Ray()
+    private suspend fun runPingAndPickBest(onlyTcp: Boolean, maxWaitMs: Long): Pair<String, Long>? {
+        mainViewModel.testAllRealPing(onlyTcp = onlyTcp)
+        delay(450)
+
+        var waited = 0L
+        while (mainViewModel.uiState.value.isTesting && waited < maxWaitMs) {
+            delay(250)
+            waited += 250
+        }
+        if (mainViewModel.uiState.value.isTesting) {
+            mainViewModel.cancelAllPing()
+        }
+        delay(350)
+
+        return withContext(Dispatchers.IO) {
+            val guids = MmkvManager.decodeAllServerList()
+            var bestGuid: String? = null
+            var bestDelay = Long.MAX_VALUE
+            for (guid in guids) {
+                val delayMs = MmkvManager.decodeServerAffiliationInfo(guid)?.testDelayMillis ?: -1L
+                if (delayMs > 0L && delayMs < bestDelay) {
+                    bestDelay = delayMs
+                    bestGuid = guid
+                }
+            }
+            if (bestGuid != null) bestGuid to bestDelay else null
+        }
+    }
+
+    private fun switchToNextServer(isRunning: Boolean) {
+        if (isFindingBest || isRefreshingSub) return
+        lifecycleScope.launch {
+            val ordered = withContext(Dispatchers.IO) {
+                val guids = MmkvManager.decodeAllServerList()
+                guids.sortedBy { guid ->
+                    val d = MmkvManager.decodeServerAffiliationInfo(guid)?.testDelayMillis ?: -1L
+                    if (d > 0L) d else Long.MAX_VALUE
+                }
+            }
+            if (ordered.isEmpty()) {
+                showToast("No servers available")
+                return@launch
+            }
+            val current = mainViewModel.uiState.value.selectedGuid
+            val idx = ordered.indexOf(current)
+            val nextGuid = ordered[(idx + 1) % ordered.size]
+            mainViewModel.updateSelectedGuid(nextGuid)
+
+            val (name, delayMs) = withContext(Dispatchers.IO) {
+                val n = MmkvManager.decodeServerConfig(nextGuid)?.remarks.orEmpty()
+                val d = MmkvManager.decodeServerAffiliationInfo(nextGuid)?.testDelayMillis ?: 0L
+                n to d
+            }
+            activeServerInfo = when {
+                name.isNotBlank() && delayMs > 0L -> "$name (${delayMs} ms)"
+                name.isNotBlank() -> name
+                else -> ""
+            }
+            showToast(if (activeServerInfo.isNotBlank()) "Server: $activeServerInfo" else "Switched server")
+            if (isRunning) {
+                LauncherManager.restartService(this@MainActivity)
+            }
+        }
+    }
+
+    private fun handleRefreshClick() {
+        if (isRefreshingSub || isFindingBest) return
+        if (subscriptionUrl.isBlank()) {
+            subDialogInput = ""
+            showSubDialog = true
             return
         }
-        val intent = VpnService.prepare(this)
-        if (intent == null) startV2Ray() else requestVpnPermission.launch(intent)
+        importSubscriptionOrConfig(subscriptionUrl)
     }
 
-    private fun handleLayoutTestClick() {
-        if (mainViewModel.uiState.value.isRunning) {
-            mainViewModel.testCurrentServerRealPing()
+    private fun importSubscriptionOrConfig(input: String) {
+        refreshJob?.cancel()
+        refreshJob = lifecycleScope.launch {
+            isRefreshingSub = true
+            try {
+                val count = fetchAndImportSuspend(input)
+                if (count > 0) {
+                    showToast("Updated: $count servers")
+                    refreshCurrentServerLabel()
+                } else {
+                    showToast("No servers found in link")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast("Update failed: ${e.message ?: "network error"}")
+            } finally {
+                isRefreshingSub = false
+            }
+        }
+    }
+
+    private suspend fun fetchAndImportSuspend(input: String): Int {
+        val trimmed = input.trim()
+        val isHttp = trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+
+        val result = withContext(Dispatchers.IO) {
+            val rawBody: String
+            var trafficText = remainingTrafficText
+
+            if (isHttp) {
+                val connection = (URL(trimmed).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = true
+                    connectTimeout = 15_000
+                    readTimeout = 15_000
+                    setRequestProperty("User-Agent", "v2rayNG/1.9.0")
+                }
+                try {
+                    val code = connection.responseCode
+                    if (code !in 200..299) {
+                        throw IllegalStateException("HTTP $code")
+                    }
+                    val userInfoHeader = connection.getHeaderField("subscription-userinfo")
+                    trafficText = parseRemainingTraffic(userInfoHeader)
+                    rawBody = connection.inputStream.bufferedReader().use { it.readText() }
+                } finally {
+                    connection.disconnect()
+                }
+            } else {
+                rawBody = trimmed
+                trafficText = "N/A"
+            }
+
+            if (rawBody.isBlank()) {
+                return@withContext 0 to trafficText
+            }
+
+            MmkvManager.removeAllServer()
+            val groupId = mainViewModel.uiState.value.selectedGroupId
+            var (count, _) = AngConfigManager.importBatchConfig(rawBody, groupId, false)
+
+            if (count <= 0) {
+                val decoded = runCatching {
+                    String(Base64.decode(rawBody.trim(), Base64.DEFAULT), Charsets.UTF_8)
+                }.getOrNull()
+                if (!decoded.isNullOrBlank()) {
+                    count = AngConfigManager.importBatchConfig(decoded, groupId, false).first
+                }
+            }
+
+            val firstGuid = MmkvManager.decodeAllServerList().firstOrNull()
+            if (firstGuid != null) {
+                MmkvManager.setSelectServer(firstGuid)
+            }
+            count to trafficText
+        }
+
+        subscriptionUrl = trimmed
+        remainingTrafficText = result.second
+        savePrefs(subscriptionUrl, remainingTrafficText)
+        mainViewModel.setupGroupTab(forceRefresh = true).join()
+        val firstGuid = withContext(Dispatchers.IO) { MmkvManager.decodeAllServerList().firstOrNull() }
+        if (firstGuid != null) {
+            mainViewModel.updateSelectedGuid(firstGuid)
+        }
+        return result.first
+    }
+
+    private fun parseRemainingTraffic(header: String?): String {
+        if (header.isNullOrBlank()) return "—"
+        var upload = 0L
+        var download = 0L
+        var total = 0L
+        var expire = 0L
+
+        header.split(";").forEach { part ->
+            val kv = part.trim().split("=", limit = 2)
+            if (kv.size == 2) {
+                val key = kv[0].trim().lowercase(Locale.US)
+                val value = kv[1].trim().toLongOrNull() ?: 0L
+                when (key) {
+                    "upload" -> upload = value
+                    "download" -> download = value
+                    "total" -> total = value
+                    "expire" -> expire = value
+                }
+            }
+        }
+
+        val dataPart = if (total <= 0L) {
+            "Unlimited"
+        } else {
+            val remaining = (total - upload - download).coerceAtLeast(0L)
+            formatBytes(remaining)
+        }
+
+        if (expire > 0L) {
+            val expireMs = if (expire < 10_000_000_000L) expire * 1000L else expire
+            val daysLeft = (expireMs - System.currentTimeMillis()) / 86_400_000L
+            return if (daysLeft >= 0L) "$dataPart • ${daysLeft}d" else "$dataPart • Expired"
+        }
+        return dataPart
+    }
+
+    private fun formatBytes(bytes: Long): String {
+        val gb = 1024.0 * 1024.0 * 1024.0
+        val mb = 1024.0 * 1024.0
+        return when {
+            bytes >= gb -> String.format(Locale.US, "%.2f GB", bytes / gb)
+            bytes >= mb -> String.format(Locale.US, "%.1f MB", bytes / mb)
+            else -> "${bytes / 1024} KB"
         }
     }
 
     private fun startV2Ray() {
-        if (mainViewModel.uiState.value.selectedGuid.isNullOrEmpty()) {
-            toast(R.string.title_file_chooser)
+        val guid = mainViewModel.uiState.value.selectedGuid
+        if (guid.isNullOrEmpty()) {
+            showToast("No server selected")
             return
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN
-        ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
             checkAndRequestPermission(PermissionType.ACCESS_LOCAL_NETWORK) {}
         }
         LauncherManager.startService(this)
     }
 
-    private fun importManually(createConfigType: Int) {
-        val intent = when (createConfigType) {
-            EConfigType.POLICYGROUP.value -> Intent(this, ServerGroupActivity::class.java)
-            EConfigType.PROXYCHAIN.value -> Intent(this, ServerProxyChainActivity::class.java)
-            EConfigType.VMESS.value -> Intent(this, ServerVmessActivity::class.java)
-            EConfigType.VLESS.value -> Intent(this, ServerVlessActivity::class.java)
-            EConfigType.SHADOWSOCKS.value -> Intent(this, ServerShadowsocksActivity::class.java)
-            EConfigType.SOCKS.value -> Intent(this, ServerSocksActivity::class.java)
-            EConfigType.HTTP.value -> Intent(this, ServerHttpActivity::class.java)
-            EConfigType.TROJAN.value -> Intent(this, ServerTrojanActivity::class.java)
-            EConfigType.WIREGUARD.value -> Intent(this, ServerWireguardActivity::class.java)
-            EConfigType.HYSTERIA2.value -> Intent(this, ServerHysteria2Activity::class.java)
-            EConfigType.MASQUE.value -> Intent(this, ServerMasqueActivity::class.java)
-            else -> Intent(this, ServerHttpActivity::class.java).apply {
-                putExtra("createConfigType", createConfigType)
-            }
-        }.apply {
-            putExtra("subscriptionId", mainViewModel.uiState.value.selectedGroupId)
-        }
-        profileEditorLauncher.launch(intent)
+    private fun copyToClipboard(text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        cm.setPrimaryClip(ClipData.newPlainText("SOCKS5", text))
+        showToast("Copied $text")
     }
 
-    private fun importConfigLocal() {
-        launchFileChooser { uri ->
-            if (uri == null) return@launchFileChooser
-            try {
-                contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
-                    mainViewModel.onAction(MainAction.ImportBatchConfig(reader.readText()))
-                }
-            } catch (e: Exception) {
-                LogUtil.e(AppConfig.TAG, "Failed to read content from URI", e)
-            }
-        }
+    private fun readClipboard(): String {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
+        return cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
     }
 
-    private fun editServer(guid: String, profile: ProfileItem) {
-        val activityClass = when (profile.configType) {
-            EConfigType.CUSTOM, EConfigType.CUSTOM_OUTBOUND -> ServerCustomConfigActivity::class.java
-            EConfigType.POLICYGROUP -> ServerGroupActivity::class.java
-            EConfigType.PROXYCHAIN -> ServerProxyChainActivity::class.java
-            EConfigType.VMESS -> ServerVmessActivity::class.java
-            EConfigType.VLESS -> ServerVlessActivity::class.java
-            EConfigType.SHADOWSOCKS -> ServerShadowsocksActivity::class.java
-            EConfigType.SOCKS -> ServerSocksActivity::class.java
-            EConfigType.HTTP -> ServerHttpActivity::class.java
-            EConfigType.TROJAN -> ServerTrojanActivity::class.java
-            EConfigType.WIREGUARD -> ServerWireguardActivity::class.java
-            EConfigType.HYSTERIA2 -> ServerHysteria2Activity::class.java
-            EConfigType.MASQUE -> ServerMasqueActivity::class.java
-            else -> ServerHttpActivity::class.java
-        }
-        val intent = Intent(this, activityClass).apply {
-            putExtra("guid", guid)
-            putExtra("isRunning", mainViewModel.uiState.value.isRunning)
-            putExtra("createConfigType", profile.configType.value)
-            putExtra("subscriptionId", mainViewModel.uiState.value.selectedGroupId)
-        }
-        profileEditorLauncher.launch(intent)
-    }
-
-    private fun setSelectServer(guid: String) {
-        val selected = mainViewModel.uiState.value.selectedGuid
-        if (guid != selected) {
-            mainViewModel.updateSelectedGuid(guid)
-            LauncherManager.restartService(this)
-        }
+    private fun showToast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -278,5 +567,414 @@ open class MainActivity : HelperBaseComponentActivity() {
             return true
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    companion object {
+        private const val PREFS_NAME = "v2m_simple_prefs"
+        private const val KEY_SUB_URL = "sub_url"
+        private const val KEY_REMAINING_TRAFFIC = "remaining_traffic"
+        private const val TELEGRAM_URL = "https://t.me/ProxyMT2027"
+    }
+}
+
+@Composable
+private fun SimpleVpnScreen(
+    isConnected: Boolean,
+    isBusy: Boolean,
+    busyMessage: String,
+    serverSubtitle: String,
+    domainLabel: String,
+    remainingTraffic: String,
+    onPowerClick: () -> Unit,
+    onNextServerClick: () -> Unit,
+    onRefreshClick: () -> Unit,
+    onTelegramClick: () -> Unit,
+    onSocksClick: () -> Unit,
+    onSubscriptionClick: () -> Unit
+) {
+    val bgColor = Color(0xFF0B0D18)
+    val cardBg = Color(0xFF121524)
+    val cardBorder = Color(0xFF252A3E)
+    val greenAccent = Color(0xFF22C55E)
+    val amberAccent = Color(0xFFF59E0B)
+    val mutedText = Color(0xFF8B93A7)
+    val btnBg = Color(0xFF101C1C)
+    val btnBorder = Color(0xFF203532)
+
+    val ringColor = when {
+        isBusy -> amberAccent
+        isConnected -> greenAccent
+        else -> Color(0xFF2E344B)
+    }
+    val iconColor = when {
+        isBusy -> amberAccent
+        isConnected -> greenAccent
+        else -> Color(0xFF7B8296)
+    }
+    val circleFill = when {
+        isConnected -> Color(0xFF0E241C)
+        else -> Color(0xFF141826)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgColor)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // Header Row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BasicText(
+                text = "VPN",
+                style = TextStyle(
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            )
+            BasicText(
+                text = domainLabel,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(
+                    color = mutedText,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Normal
+                )
+            )
+        }
+
+        Spacer(modifier = Modifier.height(52.dp))
+
+        // Large Circular Power Button
+        Box(
+            modifier = Modifier
+                .size(168.dp)
+                .clip(CircleShape)
+                .background(circleFill)
+                .border(width = 3.dp, color = ringColor, shape = CircleShape)
+                .clickable(onClick = onPowerClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.size(64.dp)) {
+                val strokeWidth = 6.dp.toPx()
+                val arcInset = strokeWidth / 2f
+                val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
+                drawArc(
+                    color = iconColor,
+                    startAngle = -55f,
+                    sweepAngle = 290f,
+                    useCenter = false,
+                    topLeft = Offset(arcInset, arcInset + 4.dp.toPx()),
+                    size = Size(arcSize.width, arcSize.height - 4.dp.toPx()),
+                    style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                )
+                drawLine(
+                    color = iconColor,
+                    start = Offset(size.width / 2f, 2.dp.toPx()),
+                    end = Offset(size.width / 2f, size.height * 0.48f),
+                    strokeWidth = strokeWidth,
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(34.dp))
+
+        // Status Title
+        BasicText(
+            text = when {
+                isBusy -> "Connecting..."
+                isConnected -> "Connected"
+                else -> "Disconnected"
+            },
+            style = TextStyle(
+                color = if (isConnected && !isBusy) greenAccent else Color.White,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Status Subtitle
+        val subtitleText = when {
+            isBusy && busyMessage.isNotBlank() -> busyMessage
+            isConnected && serverSubtitle.isNotBlank() -> serverSubtitle
+            isConnected -> "Protected via best server"
+            else -> "Tap the power button to connect."
+        }
+        BasicText(
+            text = subtitleText,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            style = TextStyle(
+                color = mutedText,
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center
+            )
+        )
+
+        Spacer(modifier = Modifier.height(42.dp))
+
+        // Info Card (Remaining traffic + Telegram SOCKS5)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(cardBg)
+                .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
+                .padding(horizontal = 18.dp, vertical = 6.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicText(
+                    text = "Remaining traffic",
+                    style = TextStyle(
+                        color = mutedText,
+                        fontSize = 14.sp
+                    )
+                )
+                BasicText(
+                    text = remainingTraffic,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(
+                        color = if (remainingTraffic != "—") Color.White else mutedText,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(Color(0xFF212639))
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onSocksClick)
+                    .padding(vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicText(
+                    text = "Telegram SOCKS5",
+                    style = TextStyle(
+                        color = mutedText,
+                        fontSize = 14.sp
+                    )
+                )
+                BasicText(
+                    text = "127.0.0.1:10808",
+                    style = TextStyle(
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // 3 Action Buttons Row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ActionPillButton(
+                label = "Next server",
+                bg = btnBg,
+                border = btnBorder,
+                textColor = Color(0xFFC8D0DC),
+                modifier = Modifier.weight(1f),
+                onClick = onNextServerClick
+            )
+            ActionPillButton(
+                label = "Refresh",
+                bg = btnBg,
+                border = btnBorder,
+                textColor = Color(0xFFC8D0DC),
+                modifier = Modifier.weight(1f),
+                onClick = onRefreshClick
+            )
+            ActionPillButton(
+                label = "Telegram",
+                bg = btnBg,
+                border = btnBorder,
+                textColor = Color(0xFFC8D0DC),
+                modifier = Modifier.weight(1f),
+                onClick = onTelegramClick
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Wide Subscription Link Button
+        ActionPillButton(
+            label = "Subscription link",
+            bg = cardBg,
+            border = cardBorder,
+            textColor = Color.White,
+            bold = true,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = onSubscriptionClick
+        )
+
+        Spacer(modifier = Modifier.height(22.dp))
+
+        // Footer
+        BasicText(
+            text = "VPN Client v1.1",
+            style = TextStyle(
+                color = Color(0xFF565E73),
+                fontSize = 13.sp
+            )
+        )
+    }
+}
+
+@Composable
+private fun ActionPillButton(
+    label: String,
+    bg: Color,
+    border: Color,
+    textColor: Color,
+    modifier: Modifier = Modifier,
+    bold: Boolean = false,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        BasicText(
+            text = label,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = TextStyle(
+                color = textColor,
+                fontSize = 14.sp,
+                fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Medium
+            )
+        )
+    }
+}
+
+@Composable
+private fun SubscriptionLinkDialog(
+    value: String,
+    onValueChange: (String) -> Unit,
+    onPasteClick: () -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0xFF141828))
+                .border(1.dp, Color(0xFF282F47), RoundedCornerShape(18.dp))
+                .padding(20.dp)
+        ) {
+            BasicText(
+                text = "Subscription link",
+                style = TextStyle(
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF0B0D18))
+                    .border(1.dp, Color(0xFF2C3450), RoundedCornerShape(12.dp))
+                    .padding(14.dp)
+            ) {
+                if (value.isEmpty()) {
+                    BasicText(
+                        text = "https://...",
+                        style = TextStyle(
+                            color = Color(0xFF565E73),
+                            fontSize = 14.sp
+                        )
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = true,
+                    cursorBrush = SolidColor(Color(0xFF22C55E)),
+                    textStyle = TextStyle(
+                        color = Color.White,
+                        fontSize = 14.sp
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ActionPillButton(
+                    label = "Paste",
+                    bg = Color(0xFF1B2136),
+                    border = Color(0xFF2D3550),
+                    textColor = Color(0xFFD1D5DB),
+                    modifier = Modifier.weight(1f),
+                    onClick = onPasteClick
+                )
+                ActionPillButton(
+                    label = "Cancel",
+                    bg = Color(0xFF1B2136),
+                    border = Color(0xFF2D3550),
+                    textColor = Color(0xFFD1D5DB),
+                    modifier = Modifier.weight(1f),
+                    onClick = onDismiss
+                )
+                ActionPillButton(
+                    label = "Save",
+                    bg = Color(0xFF16A34A),
+                    border = Color(0xFF22C55E),
+                    textColor = Color.White,
+                    bold = true,
+                    modifier = Modifier.weight(1f),
+                    onClick = onConfirm
+                )
+            }
+        }
     }
 }
